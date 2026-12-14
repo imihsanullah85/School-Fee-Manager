@@ -2,9 +2,11 @@
 
 import { useMemo, useState, useTransition } from "react";
 import { formatCurrency } from "@/lib/fees";
+import { isProtectedReminder } from "@/lib/reminders";
 import {
   markReminderSent,
   openReminder,
+  sendCloudReminder,
   type ReminderRecord,
 } from "./actions";
 
@@ -28,11 +30,29 @@ function formatDate(value: string) {
   }).format(new Date(value));
 }
 
-function isCoolingDown(reminder: ReminderRecord | null) {
+function isRecent(reminder: ReminderRecord | null) {
   return Boolean(reminder && Date.now() - new Date(reminder.createdAt).getTime() < REMINDER_COOLDOWN_MS);
 }
 
-export default function ReminderQueue({ students }: { students: ReminderStudent[] }) {
+function isCoolingDown(reminder: ReminderRecord | null) {
+  return Boolean(reminder && isProtectedReminder(reminder.status) && isRecent(reminder));
+}
+
+function statusLabel(status: ReminderRecord["status"]) {
+  return status === "delivered" ? "Delivered" : status === "read" ? "Read" : status === "failed" ? "Failed" : status === "sent" ? "Marked sent" : "WhatsApp opened";
+}
+
+export default function ReminderQueue({
+  students,
+  month,
+  canManage,
+  cloudEnabled,
+}: {
+  students: ReminderStudent[];
+  month: string;
+  canManage: boolean;
+  cloudEnabled: boolean;
+}) {
   const [reminders, setReminders] = useState<Record<string, ReminderRecord | null>>(
     Object.fromEntries(students.map((student) => [student.id, student.reminder])),
   );
@@ -49,7 +69,7 @@ export default function ReminderQueue({ students }: { students: ReminderStudent[
   const selectableStudents = useMemo(
     () => students.filter((student) => {
       const reminder = reminders[student.id];
-      return !(reminder?.status === "sent" && isCoolingDown(reminder));
+      return !(reminder && isCoolingDown(reminder));
     }),
     [reminders, students],
   );
@@ -76,7 +96,7 @@ export default function ReminderQueue({ students }: { students: ReminderStudent[
     }
 
     startTransition(async () => {
-      const result = await openReminder(student.id);
+      const result = await openReminder(student.id, month);
       if (!result.ok) {
         popup.close();
         setError(result.message);
@@ -90,6 +110,25 @@ export default function ReminderQueue({ students }: { students: ReminderStudent[
         ? `WhatsApp reopened for ${student.name}. This is still the same tracked reminder.`
         : `WhatsApp opened for ${student.name}. Send it there, then mark it sent here.`);
       if (advanceQueue) setOpenedFor(student.id);
+    });
+  }
+
+  function sendAutomatically(student: ReminderStudent, advanceQueue = false) {
+    setError(null);
+    setNotice(null);
+    startTransition(async () => {
+      const result = await sendCloudReminder(student.id, month);
+      if (!result.ok) {
+        setError(result.message);
+        return;
+      }
+      setReminders((current) => ({ ...current, [student.id]: result.reminder }));
+      setNotice(`${student.name} was sent through WhatsApp Cloud.`);
+      if (advanceQueue && queueIndex < queueIds.length - 1) {
+        setQueueIndex((current) => current + 1);
+      } else if (advanceQueue) {
+        finishBulk();
+      }
     });
   }
 
@@ -160,13 +199,13 @@ export default function ReminderQueue({ students }: { students: ReminderStudent[
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div>
             <h2 className="text-lg font-bold text-slate-900">Reminder control</h2>
-            <p className="mt-1 text-sm text-slate-600">WhatsApp must still be sent by the staff member. The app records what was opened and marked sent.</p>
+            <p className="mt-1 text-sm text-slate-600">Manual mode opens a prepared message and records the staff action. Direct Cloud sending appears only when production credentials are configured.</p>
           </div>
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
               onClick={selectAll}
-              disabled={!selectableStudents.length || isPending}
+              disabled={!canManage || !selectableStudents.length || isPending}
               className="rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-bold text-slate-700 shadow-sm transition duration-200 hover:-translate-y-0.5 hover:border-slate-400 hover:bg-slate-50 hover:shadow-md active:translate-y-0 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-slate-200 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {selectedIds.length === selectableStudents.length && selectableStudents.length ? "Clear selection" : "Select ready students"}
@@ -174,7 +213,7 @@ export default function ReminderQueue({ students }: { students: ReminderStudent[
             <button
               type="button"
               onClick={startBulk}
-              disabled={!selectedIds.length || isPending || queueIds.length > 0}
+              disabled={!canManage || !selectedIds.length || isPending || queueIds.length > 0}
               className="rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-bold text-white shadow-[0_8px_20px_rgba(5,150,105,0.2)] transition duration-200 hover:-translate-y-0.5 hover:bg-emerald-700 hover:shadow-lg active:translate-y-0 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-emerald-100 disabled:cursor-not-allowed disabled:opacity-50"
             >
               Start bulk reminders ({selectedIds.length})
@@ -197,15 +236,25 @@ export default function ReminderQueue({ students }: { students: ReminderStudent[
                 <button
                   type="button"
                   onClick={() => openWhatsApp(currentStudent, true)}
-                  disabled={isPending || Boolean(activeReminder?.status === "sent" && isCoolingDown(activeReminder))}
+                  disabled={!canManage || isPending || Boolean(activeReminder && isCoolingDown(activeReminder))}
                   className="rounded-xl bg-[#25D366] px-4 py-2.5 text-sm font-bold text-white shadow-[0_8px_20px_rgba(37,211,102,0.22)] transition duration-200 hover:-translate-y-0.5 hover:bg-[#1ebe5d] hover:shadow-lg active:translate-y-0 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-emerald-200 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {openedFor === currentStudent.id ? "Open again" : "Open WhatsApp"}
                 </button>
+                {cloudEnabled && (
+                  <button
+                    type="button"
+                    onClick={() => sendAutomatically(currentStudent, true)}
+                    disabled={!canManage || isPending || Boolean(activeReminder && isCoolingDown(activeReminder))}
+                    className="rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-bold text-white shadow-sm transition duration-200 hover:-translate-y-0.5 hover:bg-slate-800 hover:shadow-md active:translate-y-0 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-slate-300 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    Send automatically
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => markSent(currentStudent, true)}
-                  disabled={isPending || !activeReminder || activeReminder.status === "sent"}
+                  disabled={!canManage || isPending || !activeReminder || isProtectedReminder(activeReminder?.status ?? "opened")}
                   className="rounded-xl border border-emerald-600 bg-white px-4 py-2.5 text-sm font-bold text-emerald-700 shadow-sm transition duration-200 hover:-translate-y-0.5 hover:bg-emerald-100 hover:shadow-md active:translate-y-0 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-emerald-100 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   Mark sent & next
@@ -222,8 +271,8 @@ export default function ReminderQueue({ students }: { students: ReminderStudent[
       <div className="grid gap-3">
         {students.map((student) => {
           const reminder = reminders[student.id];
-          const coolingDown = reminder?.status === "sent" && isCoolingDown(reminder);
-          const openedOnly = reminder?.status === "opened" && isCoolingDown(reminder);
+          const coolingDown = Boolean(reminder && isCoolingDown(reminder));
+          const openedOnly = reminder?.status === "opened" && isRecent(reminder);
           const selected = selectedIds.includes(student.id);
 
           return (
@@ -234,7 +283,7 @@ export default function ReminderQueue({ students }: { students: ReminderStudent[
                     type="checkbox"
                     checked={selected}
                     onChange={() => toggleSelected(student.id)}
-                    disabled={coolingDown || isPending}
+                    disabled={!canManage || coolingDown || isPending}
                     aria-label={`Select ${student.name} for a reminder`}
                     className="mt-1 h-5 w-5 shrink-0 accent-emerald-600 disabled:opacity-50"
                   />
@@ -250,7 +299,7 @@ export default function ReminderQueue({ students }: { students: ReminderStudent[
                     <p className="text-sm font-bold text-red-700">Outstanding: Rs {formatCurrency(student.outstanding)}</p>
                     {reminder && (
                       <p className="mt-2 text-xs text-slate-500">
-                        {reminder.status === "sent" ? "Marked sent" : "WhatsApp opened"} on {formatDate(reminder.sentAt ?? reminder.createdAt)}
+                        {statusLabel(reminder.status)} on {formatDate(reminder.sentAt ?? reminder.createdAt)}
                       </p>
                     )}
                   </div>
@@ -260,15 +309,25 @@ export default function ReminderQueue({ students }: { students: ReminderStudent[
                   <button
                     type="button"
                     onClick={() => openWhatsApp(student)}
-                    disabled={coolingDown || isPending}
+                    disabled={!canManage || coolingDown || isPending}
                     className="inline-flex w-full items-center justify-center rounded-xl bg-[#25D366] px-4 py-2.5 text-sm font-bold text-white shadow-[0_8px_20px_rgba(37,211,102,0.2)] transition duration-200 hover:-translate-y-0.5 hover:bg-[#1ebe5d] hover:shadow-lg active:translate-y-0 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-emerald-200 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
                   >
                     {coolingDown ? "Protected for 7 days" : openedOnly ? "Open again" : "Open WhatsApp"}
                   </button>
+                  {cloudEnabled && (
+                    <button
+                      type="button"
+                      onClick={() => sendAutomatically(student)}
+                      disabled={!canManage || coolingDown || isPending}
+                      className="inline-flex w-full items-center justify-center rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-bold text-white shadow-sm transition duration-200 hover:-translate-y-0.5 hover:bg-slate-800 hover:shadow-md active:translate-y-0 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-slate-300 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
+                    >
+                      Send automatically
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => markSent(student)}
-                    disabled={!reminder || reminder.status === "sent" || isPending}
+                    disabled={!canManage || !reminder || isProtectedReminder(reminder?.status ?? "opened") || isPending}
                     className="inline-flex w-full items-center justify-center rounded-xl border border-emerald-600 bg-white px-4 py-2.5 text-sm font-bold text-emerald-700 shadow-sm transition duration-200 hover:-translate-y-0.5 hover:bg-emerald-50 hover:shadow-md active:translate-y-0 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-emerald-100 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
                   >
                     Mark as sent

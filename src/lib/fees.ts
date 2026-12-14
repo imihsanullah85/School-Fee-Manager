@@ -11,6 +11,29 @@ export function currentMonth() {
   return `${year}-${month}`;
 }
 
+export function isValidMonth(value: string | null | undefined): value is string {
+  if (!value || !/^\d{4}-(0[1-9]|1[0-2])$/.test(value)) return false;
+
+  const year = Number(value.slice(0, 4));
+  return year >= 2020 && year <= 2100;
+}
+
+export function requestedMonth(value: string | null | undefined) {
+  return isValidMonth(value) ? value : currentMonth();
+}
+
+export function monthOptions(count = 12) {
+  const options: string[] = [];
+  const now = new Date(`${currentMonth()}-01T00:00:00Z`);
+
+  for (let index = 0; index < count; index += 1) {
+    const date = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - index, 1));
+    options.push(`${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}`);
+  }
+
+  return options;
+}
+
 export function formatMonth(month: string) {
   return new Intl.DateTimeFormat("en-PK", {
     timeZone: "Asia/Karachi",

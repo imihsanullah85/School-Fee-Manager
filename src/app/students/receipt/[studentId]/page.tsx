@@ -1,0 +1,51 @@
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { requireStaff } from "@/lib/auth";
+import { formatCurrency, formatMonth, requestedMonth } from "@/lib/fees";
+import PrintButton from "@/components/print-button";
+
+export default async function ReceiptPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ studentId: string }>;
+  searchParams: Promise<{ month?: string }>;
+}) {
+  const { supabase, schoolId } = await requireStaff();
+  const { studentId } = await params;
+  const { month: monthInput } = await searchParams;
+  const month = requestedMonth(monthInput);
+  const [{ data: student }, { data: payment }, { data: school }] = await Promise.all([
+    supabase.from("students").select("id, name, class_name, parent_phone, monthly_fee").eq("id", studentId).eq("school_id", schoolId).single(),
+    supabase.from("fee_payments").select("amount_paid, paid, paid_at").eq("student_id", studentId).eq("month", month).maybeSingle(),
+    supabase.from("schools").select("name").eq("id", schoolId).single(),
+  ]);
+
+  if (!student) notFound();
+  const monthlyFee = Number(student.monthly_fee);
+  const amountPaid = Number(payment?.amount_paid ?? 0);
+  const outstanding = Math.max(monthlyFee - amountPaid, 0);
+  const status = payment?.paid ? "Paid" : amountPaid > 0 ? "Partial payment" : "Unpaid";
+  const receiptNumber = `SFM-${month.replace("-", "")}-${student.id.slice(0, 8).toUpperCase()}`;
+
+  return (
+    <main className="min-h-dvh bg-slate-100 px-4 py-8 sm:px-6 print:bg-white print:px-0 print:py-0">
+      <div className="mx-auto max-w-2xl">
+        <div className="mb-4 flex items-center justify-between print:hidden"><Link href={`/students?month=${month}`} className="text-sm font-semibold text-emerald-700 hover:text-emerald-800">← Back to students</Link><PrintButton label="Print receipt" /></div>
+        <article className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm sm:p-10 print:rounded-none print:border-0 print:p-0 print:shadow-none">
+          <header className="flex flex-wrap items-start justify-between gap-5 border-b border-slate-200 pb-6">
+            <div><div className="flex items-center gap-3"><div className="flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-600 text-lg font-bold text-white">SF</div><div><p className="text-xs font-bold uppercase tracking-[0.18em] text-emerald-700">{school?.name ?? "School"}</p><h1 className="text-2xl font-bold text-slate-900">Fee receipt</h1></div></div><p className="mt-4 text-sm text-slate-600">Monthly collection statement for {formatMonth(month)}</p></div>
+            <div className="text-right text-sm text-slate-500"><p>Receipt no.</p><p className="mt-1 font-mono font-bold text-slate-900">{receiptNumber}</p><p className="mt-2">Issued {new Intl.DateTimeFormat("en-PK", { dateStyle: "medium", timeZone: "Asia/Karachi" }).format(new Date())}</p></div>
+          </header>
+
+          <section className="grid gap-6 py-7 sm:grid-cols-2"><div><p className="text-xs font-bold uppercase tracking-wide text-slate-500">Student</p><p className="mt-1 text-lg font-bold text-slate-900">{student.name}</p><p className="mt-1 text-sm text-slate-600">Class: {student.class_name}</p></div><div><p className="text-xs font-bold uppercase tracking-wide text-slate-500">Parent contact</p><p className="mt-1 text-lg font-bold text-slate-900">{student.parent_phone}</p><p className="mt-1 text-sm text-slate-600">Thank you for keeping the account up to date.</p></div></section>
+
+          <section className="overflow-hidden rounded-2xl border border-slate-200"><div className="grid grid-cols-[1fr_auto] border-b border-slate-200 px-4 py-4 text-sm"><span className="font-semibold text-slate-600">Monthly fee</span><span className="font-bold text-slate-900">Rs {formatCurrency(monthlyFee)}</span></div><div className="grid grid-cols-[1fr_auto] border-b border-slate-200 px-4 py-4 text-sm"><span className="font-semibold text-slate-600">Amount received</span><span className="font-bold text-emerald-700">Rs {formatCurrency(amountPaid)}</span></div><div className="grid grid-cols-[1fr_auto] bg-amber-50 px-4 py-4 text-sm"><span className="font-semibold text-amber-900">Outstanding balance</span><span className="font-bold text-amber-900">Rs {formatCurrency(outstanding)}</span></div></section>
+
+          <div className="mt-6 flex flex-wrap items-center justify-between gap-3"><span className={`rounded-full px-3 py-1.5 text-sm font-bold ${status === "Paid" ? "bg-emerald-100 text-emerald-800" : status === "Partial payment" ? "bg-amber-100 text-amber-800" : "bg-slate-200 text-slate-700"}`}>{status}</span><p className="text-sm text-slate-500">Payment date: {payment?.paid_at ? new Intl.DateTimeFormat("en-PK", { dateStyle: "medium", timeZone: "Asia/Karachi" }).format(new Date(payment.paid_at)) : "Not recorded"}</p></div>
+          <footer className="mt-10 border-t border-slate-200 pt-5 text-xs text-slate-500">This receipt is generated by School Fee Manager. Please retain it for your records.</footer>
+        </article>
+      </div>
+    </main>
+  );
+}
